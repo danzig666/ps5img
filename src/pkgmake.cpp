@@ -973,3 +973,9 @@ int pkg_make(const std::wstring& out_pkg, const std::wstring& src_dir,
     return 1;
   }
 }
+
+bool pkg_name_ok(const std::wstring& name) {
+  for (wchar_t ch : name)
+    if (ch > 0x7e) return false;
+  return name_ok(u8(name));
+}

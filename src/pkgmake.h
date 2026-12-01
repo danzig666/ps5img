@@ -9,3 +9,6 @@
 
 int pkg_make(const std::wstring& out_pkg, const std::wstring& src_dir,
              const std::vector<std::pair<std::wstring, std::wstring>>& opts);
+
+// True when Publishing Tools accepts this file or folder name (ASCII, no < > ; % or "..").
+bool pkg_name_ok(const std::wstring& name);

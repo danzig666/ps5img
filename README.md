@@ -7,7 +7,8 @@
 - **create** images from a game folder;
 - **convert** a package or image straight into another image format, without unpacking it first;
 - **edit** images in place: add, replace and delete files;
-- **build PS5 fake packages** from a game folder, using your own copy of Sony's Publishing Tools.
+- **build PS5 fake packages** from a game folder or from another package or image, using your own copy of
+  Sony's Publishing Tools.
 
 Long jobs show a progress line with the percentage, data done, speed and estimated time left.
 
@@ -16,6 +17,7 @@ ps5img l  game.pkg                     # what's inside
 ps5img x  game.pkg D:\games\PPSA01234  # unpack
 ps5img conv game.pkg game.ffpfsc       # package -> compressed image for ShadowMountPlus
 ps5img c  game.ffpfsc PPSA01234-app\   # folder -> image
+ps5img conv game.ffpfsc game.pkg       # image -> PS5 fake package (needs Sony's prospero-pub-cmd.exe)
 ```
 
 The full guide, with every command, option and recipe, is in **[docs/MANUAL.md](docs/MANUAL.md)**.
@@ -24,7 +26,7 @@ The full guide, with every command, option and recipe, is in **[docs/MANUAL.md](
 
 | Format | Extensions | Read | Write |
 |---|---|---|---|
-| PS5 fake/debug package ("nwonly", NAPS/Kraken compressed; PFSC or plain inner image) | `.pkg` | yes: game files plus the package metadata (`pkg_metadata\`) | `c pkg`, through Sony's Publishing Tools |
+| PS5 fake/debug package ("nwonly", NAPS/Kraken compressed; PFSC or plain inner image) | `.pkg` | yes: game files plus the package metadata (`pkg_metadata\`) | yes: `c pkg` from a folder, `conv` from a package or image, built by Sony's Publishing Tools |
 | PS4 fake package | `.pkg` | yes: game files plus metadata | no |
 | PFS holding one compressed image (MkPFS / ShadowMountPlus) | `.ffpfsc` | yes: shows the files of the inner exFAT, UFS2 or PFS image | yes: zlib (PFSC) compressed, multithreaded |
 | plain PFS image | `.ffpfs`, `.pfs` | yes, including per-file PFSC compression | yes: uncompressed |
@@ -70,6 +72,7 @@ byte-level format notes and how each format was verified.
 - **`conv`:** converting a package gives exactly the package's files, with `sce_sys` laid out as in a dumped
   game's `.ffpfsc`.
 - **`c pkg`:** packages built from small test folders pass Publishing Tools' `img_verify` integrity checks.
+- **`conv` to `.pkg`:** packages rebuilt from a package or a `.ffpfsc` hold the same game files.
 
 Nothing has been tested on a console. Test a new image or package on a console you can afford to lose
 before relying on it.

@@ -7,11 +7,12 @@
 #include "fs.h"
 #include "pkgmake.h"
 
-#define PS5IMG_VERSION "1.0.0"
+#define PS5IMG_VERSION "1.1.0"
 
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
@@ -128,6 +129,7 @@ static ProgressLine g_progress;
 
 static void die(const char* fmt, ...) {
   g_progress.finish(false);
+  fflush(stdout);
   va_list a;
   va_start(a, fmt);
   vfprintf(stderr, fmt, a);
@@ -413,6 +415,97 @@ static std::vector<std::pair<std::wstring, std::wstring>> parse_opts(int argc, w
   return r;
 }
 
+// conv to .pkg: Publishing Tools reads files from disk, so the items are unpacked into
+// <out.pkg>.unpacked, built there with pkg_make (c pkg) and the folder deleted unless -keep is given.
+static int conv_to_pkg(const std::wstring& target, const std::vector<UpItem>& items,
+                       const std::vector<std::pair<std::wstring, std::wstring>>& opts, bool dry) {
+  wchar_t full[MAX_PATH * 4];
+  GetFullPathNameW(target.c_str(), MAX_PATH * 4, full, nullptr);
+  const std::wstring out = full, unpack = out + L".unpacked";
+  bool keep = false;
+  for (auto& o : opts) keep = keep || o.first == L"keep";
+  std::vector<std::wstring> bad, longp;
+  u64 total = 0;
+  size_t files = 0;
+  for (auto& it : items) {
+    std::wstring p = it.path;
+    for (size_t a = 0, b; a <= p.size(); a = b + 1) {
+      b = p.find(L'/', a);
+      if (b == std::wstring::npos) b = p.size();
+      if (!pkg_name_ok(p.substr(a, b - a))) {
+        bad.push_back(p);
+        break;
+      }
+    }
+    if (unpack.size() + 1 + p.size() >= MAX_PATH) longp.push_back(p);
+    if (!it.dir) {
+      total += it.size;
+      files++;
+    }
+  }
+  auto refuse = [](const std::vector<std::wstring>& v, const char* why) {
+    for (size_t i = 0; i < v.size() && i < 20; i++) fprintf(stderr, "  %ls\n", v[i].c_str());
+    if (v.size() > 20) fprintf(stderr, "  ... and %zu more\n", v.size() - 20);
+    die("%zu path(s) above %s", v.size(), why);
+  };
+  if (!bad.empty()) refuse(bad, "cannot go into a package: Publishing Tools accepts only ASCII names without < > ; % or \"..\"");
+  if (!longp.empty())
+    refuse(longp, "would be 260 characters or longer once unpacked beside the package, which Publishing Tools cannot read; write the package to a shorter path");
+  if (dry) {
+    for (auto& it : items)
+      if (!it.dir) printf("%14llu  %ls\n", (unsigned long long)it.size, it.path.c_str());
+    printf("would unpack %zu files (%llu bytes) to %ls and build %ls with Publishing Tools\n", files,
+           (unsigned long long)total, unpack.c_str(), out.c_str());
+    return 0;
+  }
+  if (GetFileAttributesW(unpack.c_str()) != INVALID_FILE_ATTRIBUTES) die("%ls already exists; remove it first", unpack.c_str());
+  printf("unpacking %zu files (%llu bytes) to %ls\n", files, (unsigned long long)total, unpack.c_str());
+  ExtractCb::SHCreateDirectory(unpack);
+  g_progress.start(total);
+  u64 done = 0;
+  std::vector<char> buf(1 << 20);
+  for (auto& it : items) {
+    std::wstring path = it.path;
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    std::wstring dst = unpack + L"\\" + path;
+    if (it.dir) {
+      ExtractCb::SHCreateDirectory(dst);
+      continue;
+    }
+    ExtractCb::SHCreateDirectory(dst.substr(0, dst.find_last_of(L'\\')));
+    CMyComPtr<ISequentialInStream> s;
+    if (it.from_arc->GetStream(it.from_index, &s) != S_OK || !s) die("cannot read %ls from the source", it.path.c_str());
+    HANDLE h = CreateFileW(dst.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) die("cannot create %ls", dst.c_str());
+    for (;;) {
+      UInt32 got = 0;
+      if (s->Read(buf.data(), (UInt32)buf.size(), &got) != S_OK) {
+        CloseHandle(h);
+        die("cannot read %ls from the source", it.path.c_str());
+      }
+      if (!got) break;
+      DWORD w = 0;
+      if (!WriteFile(h, buf.data(), got, &w, nullptr) || w != got) {
+        CloseHandle(h);
+        die("cannot write %ls (disk full?)", dst.c_str());
+      }
+      done += got;
+      g_progress.update(done);
+    }
+    CloseHandle(h);
+  }
+  g_progress.finish(true);
+  int rc = pkg_make(out, unpack, opts);
+  if (keep) {
+    printf("unpacked folder kept: %ls\n", unpack.c_str());
+  } else {
+    std::error_code ec;
+    std::filesystem::remove_all(unpack, ec);
+    if (ec) fprintf(stderr, "could not delete %ls: %s\n", unpack.c_str(), ec.message().c_str());
+  }
+  return rc;
+}
+
 int wmain(int argc, wchar_t** argv) {
   if (argc == 2 && (_wcsicmp(argv[1], L"--version") == 0 || _wcsicmp(argv[1], L"-v") == 0)) {
     printf("ps5img %s\n", PS5IMG_VERSION);
@@ -424,14 +517,16 @@ int wmain(int argc, wchar_t** argv) {
             "  ps5img l <image>                       list files\n"
             "  ps5img t <image>                       test: read every file\n"
             "  ps5img x <image> <outdir> [path...]    extract all, or only these files/folders\n"
-            "  ps5img c [ffpfsc|ffpfs|ffpkg|exfat] <image> <srcdir> [options]\n"
-            "                                         create an image from a folder (format from the extension)\n"
-            "      -inner=exfat|ufs2|pfs  -x=0-9  -store  -mt=N  -label=X  -free=MiB  -bs=N\n"
-            "  ps5img c pkg <out.pkg> <srcdir> [-pubcmd=<prospero-pub-cmd.exe>] [-passcode=X] [-level=0-9]\n"
-            "      [-chunks=N] [-keystone=keep|new] [-verify] [-keep] [-force]\n"
-            "                                         create a PS5 fake package with Sony's Publishing Tools\n"
-            "  ps5img conv <image or .pkg> <new .ffpfsc|.ffpfs|.ffpkg|.exfat> [-dry] [options of c]\n"
-            "                                         convert, streaming (no temporary folder)\n"
+            "  ps5img c [ffpfsc|ffpfs|ffpkg|exfat|pkg] <image> <srcdir> [options]\n"
+            "                                         create an image or package from a folder\n"
+            "                                         (format from the extension when not given)\n"
+            "    image options:   -inner=exfat|ufs2|pfs  -x=0-9  -store  -mt=N  -label=X  -free=MiB  -bs=N\n"
+            "    package options: -pubcmd=<prospero-pub-cmd.exe>  -passcode=X  -level=0-9  -chunks=N\n"
+            "                     -keystone=keep|new  -verify  -keep  -force\n"
+            "                     (a package is built by Sony's Publishing Tools, which you supply)\n"
+            "  ps5img conv <image or .pkg> <new .ffpfsc|.ffpfs|.ffpkg|.exfat|.pkg> [-dry] [options of c]\n"
+            "                                         convert; images are streamed, a .pkg is built from\n"
+            "                                         a temporary <out.pkg>.unpacked folder\n"
             "  ps5img a <image> <srcdir> [destdir]    add or replace files\n"
             "  ps5img d <image> <path>...             delete files or folders\n"
             "  ps5img --version\n\n"
@@ -526,7 +621,9 @@ int wmain(int argc, wchar_t** argv) {
     // the new image's extension names, straight from the source (no temporary folder). From a package,
     // the metadata entries a game dump keeps in sce_sys (param.json, icons, pic*, nptitle.dat, playgo-*,
     // trophy2/, uds/, licence files, ...) go back to sce_sys; package-only entries are left out.
-    if (argc < 4) die("usage: ps5img conv <source image or .pkg> <new .ffpfsc|.ffpfs|.ffpkg|.exfat> [options of c]");
+    // A .pkg target is built by Publishing Tools, which reads files from disk: the source is unpacked
+    // to <out.pkg>.unpacked first (same sce_sys mapping), then built like c pkg and the folder deleted.
+    if (argc < 4) die("usage: ps5img conv <source image or .pkg> <new .ffpfsc|.ffpfs|.ffpkg|.exfat|.pkg> [options]");
     std::wstring target = argv[3];
     auto dot = target.find_last_of(L'.');
     std::wstring ext = dot == std::wstring::npos ? L"" : target.substr(dot + 1);
@@ -534,8 +631,11 @@ int wmain(int argc, wchar_t** argv) {
     for (unsigned i = 0; i < kFmtCount; i++)
       if (_wcsicmp(ext.c_str(), kFmtNames[i]) == 0) fmt = (int)i;
     if (_wcsicmp(ext.c_str(), L"pfs") == 0) fmt = kFmtPfs;
-    if (fmt < 0 || fmt == kFmtPkg) die("the new image must be .ffpfsc, .ffpfs, .ffpkg or .exfat");
-    if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES) die("%ls already exists", target.c_str());
+    if (fmt < 0) die("the new file must be .ffpfsc, .ffpfs, .ffpkg, .exfat or .pkg");
+    bool force = false;
+    for (int i = 4; i < argc; i++) force = force || _wcsicmp(argv[i], L"-force") == 0;
+    if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES && !(fmt == kFmtPkg && force))
+      die("%ls already exists%s", target.c_str(), fmt == kFmtPkg ? " (use -force to replace it)" : "");
     Opened o;
     if (!open_image(argv[2], o)) die("not a supported image: %ls", argv[2]);
     CMyComPtr<IInArchiveGetStream> gs;
@@ -607,6 +707,7 @@ int wmain(int argc, wchar_t** argv) {
     bool dry = false;
     for (auto k = opts.begin(); k != opts.end();)
       if (k->first == L"dry") { dry = true; k = opts.erase(k); } else ++k;
+    if (fmt == kFmtPkg) return conv_to_pkg(target, cb->items, opts, dry);
     if (dry) {
       for (auto& it : cb->items)
         if (!it.dir) printf("%14llu  %ls\n", (unsigned long long)it.size, it.path.c_str());

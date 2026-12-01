@@ -7,7 +7,7 @@
 - [Commands at a glance](#commands-at-a-glance)
 - [l: list](#l-list) · [t: test](#t-test) · [x: extract](#x-extract)
 - [c: create an image](#c-create-an-image) · [a / d: add and delete](#a-and-d-add-replace-and-delete)
-- [conv: convert](#conv-convert) · [c pkg: create a PS5 package](#c-pkg-create-a-ps5-fake-package)
+- [conv: convert](#conv-convert) (also [to a `.pkg`](#converting-to-a-pkg)) · [c pkg: create a PS5 package](#c-pkg-create-a-ps5-fake-package)
 - [Progress display](#progress-display) · [Environment variables](#environment-variables) · [Exit codes](#exit-codes)
 - [Recipes](#recipes) · [Troubleshooting](#troubleshooting)
 
@@ -15,7 +15,7 @@
 
 | Extension | What it is | Read | Write |
 |---|---|---|---|
-| `.pkg` (PS5) | fake/debug package, "nwonly" layout (NAPS spans, Kraken compressed) | yes | `c pkg` |
+| `.pkg` (PS5) | fake/debug package, "nwonly" layout (NAPS spans, Kraken compressed) | yes | yes, with Sony's Publishing Tools (`c pkg`, `conv`) |
 | `.pkg` (PS4) | fake package | yes | no |
 | `.ffpfsc` | PFS image holding one PFSC-compressed image: exFAT (default), UFS2 or PFS | yes | yes |
 | `.ffpfs`, `.pfs` | plain PFS v2 image | yes | yes |
@@ -38,13 +38,12 @@
 ps5img l <image>                                list files
 ps5img t <image>                                read every file (integrity test)
 ps5img x <image> <outdir> [path...]             extract everything, or only some files/folders
-ps5img c [ffpfsc|ffpfs|ffpkg|exfat] <image> <srcdir> [options]
-                                                create an image from a folder
+ps5img c [ffpfsc|ffpfs|ffpkg|exfat|pkg] <image> <srcdir> [options]
+                                                create an image or a PS5 package from a folder
 ps5img a <image> <srcdir> [destdir]             add or replace files in an image
 ps5img d <image> <path>...                      delete files or folders from an image
-ps5img conv <image or .pkg> <new image> [-dry] [options]
-                                                convert to .ffpfsc / .ffpfs / .ffpkg / .exfat
-ps5img c pkg <out.pkg> <srcdir> [options]       create a PS5 fake package (needs Sony's Publishing Tools)
+ps5img conv <image or .pkg> <new image or .pkg> [-dry] [options]
+                                                convert to .ffpfsc / .ffpfs / .ffpkg / .exfat / .pkg
 ps5img --version
 ```
 
@@ -98,9 +97,11 @@ ps5img x game.pkg D:\out sce_sys eboot.bin "data\movies"
 ```powershell
 ps5img c PPSA01234.ffpfsc D:\games\PPSA01234
 ps5img c ffpkg game.img D:\games\PPSA01234     # format named explicitly
+ps5img c PPSA01234.pkg D:\games\PPSA01234      # a PS5 package: see "c pkg" below
 ```
 
-Builds a new image from a folder, including every file and subfolder. An existing file of that name is
+With a `.pkg` name, or `pkg` as the format, `c` builds a PS5 fake package; that is described in
+[c pkg](#c-pkg-create-a-ps5-fake-package), with its own options. Otherwise it builds a new image from a folder, including every file and subfolder. An existing file of that name is
 replaced. The image is written to `<image>.tmp` first and renamed when it's complete.
 
 | Option | Formats | Meaning | Default |
@@ -142,7 +143,8 @@ ps5img conv game.pkg PPSA01234.ffpfsc -dry      # only show what would be writte
 
 Copies every file of a package or image into a new image, reading straight from the source. There is no
 temporary folder, so you need free space only for the new image. The new image's extension sets the format,
-and all [options of `c`](#c-create-an-image) apply. `conv` doesn't overwrite an existing file.
+and all [options of `c`](#c-create-an-image) apply. `conv` doesn't overwrite an existing image.
+A `.pkg` target works differently: see [Converting to a `.pkg`](#converting-to-a-pkg).
 
 **From a `.pkg`, the metadata goes back into `sce_sys`.** A package keeps much of what a dumped game has in
 `sce_sys` as separate metadata entries; `conv` puts them back:
@@ -157,6 +159,37 @@ If the game's own `sce_sys` already has a file of the same name, that copy is ke
 
 `-dry` lists every file of the new image with its size, then stops without writing anything. Use it to
 check a big conversion first.
+
+### Converting to a `.pkg`
+
+```powershell
+ps5img conv PPSA01234.ffpfsc PPSA01234.pkg -pubcmd="C:\tools\prospero-pub-cmd.exe"
+ps5img conv old.pkg new.pkg -level=9          # repack a package
+```
+
+A package is built by Sony's Publishing Tools, exactly as [c pkg](#c-pkg-create-a-ps5-fake-package) does,
+and that tool reads its input from files on disk. So a `.pkg` target can't be streamed:
+1. **Unpack:** the source goes into a temporary folder `<out.pkg>.unpacked` beside the package. From a
+   `.pkg` source, the metadata goes into `sce_sys` first, as above.
+2. **Build:** the folder is built like `c pkg <out.pkg> <out.pkg>.unpacked`.
+3. **Clean up:** the folder is deleted afterwards, even when the build fails. `-keep` keeps it, together with
+   `c pkg`'s work folder.
+
+**Space and options:**
+- You need free space for the whole unpacked game plus the new package.
+- The [options of `c pkg`](#c-pkg-create-a-ps5-fake-package) apply: `-pubcmd`, `-passcode`, `-keystone`,
+  `-level`, `-chunks`, `-verify`, `-keep`, `-force`. With `-force` an existing package is replaced.
+
+**What Publishing Tools makes new:** it leaves out and regenerates its own files. That's `pfs-version.dat`,
+the `playgo-*.dat` tables, `license.*`, the DDS icons and `aboutight.sprx`, all listed as `left out:`.
+The game's `param.json`, PNG icons, `playgo-scenario.json`, trophies and `keystone` are kept.
+- **The keystone** only works with the passcode it was made for. Fake packages normally use the all-zero
+  default.
+- **Unknown passcode:** use `-keystone=new` to make a new keystone for your passcode.
+
+**Checked before anything is unpacked:** file names Publishing Tools refuses, and paths that would be
+260 characters or longer inside `<out.pkg>.unpacked`. Each offending path is listed. With `-dry`, ps5img
+lists the files and says where it would unpack them, without writing anything.
 
 ## c pkg: create a PS5 fake package
 
@@ -289,6 +322,8 @@ ps5img t E:\PPSA01234.ffpfsc
   file to a local drive first for big jobs.
 - **`c pkg` fails in `img_create`:** the work folder is kept, and the error from Publishing Tools is
   printed above ps5img's message.
+- **`conv` to `.pkg` refuses paths:** the source has names Publishing Tools rejects, or the paths get
+  too long inside `<out.pkg>.unpacked`; write the package to a shorter folder such as `D:\pkg\`.
 - **`c pkg` names or paths refused:** see its limits above; rename the files or move the folder to a
   shorter path.
 
