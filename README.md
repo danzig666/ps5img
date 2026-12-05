@@ -44,6 +44,8 @@ The format is read from the file's contents, so the extension doesn't matter whe
 Get `ps5img-<version>-x64.zip` from [Releases](../../releases), unpack it, and run `ps5img.exe` from a
 terminal. Put its folder on your `PATH` to run it from anywhere. Windows 10/11 x64; nothing to install.
 
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
+
 ## Build from source
 
 Needs Visual Studio 2022 or its Build Tools, with the C++ workload:

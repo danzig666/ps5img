@@ -7,7 +7,7 @@
 #include "fs.h"
 #include "pkgmake.h"
 
-#define PS5IMG_VERSION "1.1.0"
+#define PS5IMG_VERSION "1.1.1"
 
 #include <algorithm>
 #include <cstdarg>
